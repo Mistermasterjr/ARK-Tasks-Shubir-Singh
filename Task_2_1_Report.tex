@@ -1,0 +1,94 @@
+%==========================================================
+% ARK Selection Task 2.1 -- ResNet Paper Summary
+%==========================================================
+\documentclass[10pt,letterpaper,twocolumn]{article}
+\usepackage[left=0.625in,right=0.625in,top=0.75in,bottom=1in,columnsep=0.25in]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{mathptmx}                 % Times-like text and math
+\usepackage{courier}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{xcolor}
+\usepackage{listings}
+\usepackage{titlesec}
+\usepackage{fancyhdr}
+\usepackage{enumitem}
+\usepackage{microtype}
+\usepackage{caption}
+\usepackage[colorlinks=true,linkcolor=black,urlcolor=blue,citecolor=black]{hyperref}
+
+% ---------- page style: page number top-right ----------
+\pagestyle{fancy}
+\fancyhf{}
+\fancyhead[R]{\footnotesize\thepage}
+\renewcommand{\headrulewidth}{0pt}
+\setlength{\headheight}{12pt}
+\setlength{\parindent}{1em}
+\setlength{\parskip}{0pt}
+\setlist{leftmargin=1.4em,itemsep=2pt,topsep=3pt,parsep=0pt}
+
+% ---------- section styles (IEEE look) ----------
+\renewcommand{\thesection}{\Roman{section}}
+\renewcommand{\thesubsection}{\Alph{subsection}}
+\titleformat{\section}{\centering\small\scshape}{\thesection.}{0.6em}{\MakeUppercase}
+\titleformat{\subsection}{\itshape\small}{\thesubsection.}{0.6em}{}
+\titlespacing*{\section}{0pt}{10pt}{4pt}
+\titlespacing*{\subsection}{0pt}{7pt}{3pt}
+
+\captionsetup{font=footnotesize,labelfont=bf}
+
+% ---------- abstract ----------
+\newcommand{\abstractblock}[1]{%
+  {\noindent\small\bfseries\itshape Abstract---#1}\par}
+
+\begin{document}
+
+%---------------- title block ----------------
+\twocolumn[{%
+\begin{center}
+  {\fontsize{20}{24}\selectfont Deep Residual Learning for Image Recognition\\[2pt]
+   \Large Paper Summary: ResNet Architecture}\\[12pt]
+  {\large Shubir Singh}\\[4pt]
+  {\normalsize ARK Fresher Selection Task 2.1}
+\end{center}
+\vspace{8pt}
+}]
+
+\abstractblock{This report explains the core idea and importance of identity skip connections introduced by ResNet. These connections have enabled models to learn up to 152 layers deep while maintaining accuracy, having wide implications in the field of deep neural networks.}
+
+%==========================================================
+\section{The Degradation Problem}
+It was noticed that deeper plain networks led to lower accuracy in image recognition. Stacking more layers meant adjusting more weights accurately, and even small inaccuracies in a particular weight could be a problem as error propagates and multiplies down the layers. This problem that deeper networks face is called the degradation problem.
+
+%==========================================================
+\section{Residual Learning \& Skip Connections}
+ResNet came up with a skip connection to solve this problem. Whenever an input arrived, it kept a copy of the input intact and processed only small adjustments ($F(x)$), giving the final output:
+\begin{equation}
+  H(x) = F(x) + x
+\end{equation}
+
+This way, even if weights are inaccurate, our information is not lost. The core idea here is that learning a small adjustment ($F(x)$) on top of the original input is much easier for the network than rebuilding the entire output from scratch.
+
+If for a task we need to pass our input unchanged, we can simply set all weights in the layer to $0$ so that $F(x) = 0$ and the output will be just $x$. But such a simple mechanism is not available for a deep plain network.
+
+%==========================================================
+\section{Residual Block Architecture}
+Figure~1 shows the structure of a residual block, where the input $x$ passes through two weight layers with ReLU activations to compute $F(x)$ and adds back the identity input $x$.
+
+\begin{figure}[h]
+  \centering
+  \includegraphics[width=0.85\columnwidth]{residual_block.jpg}
+  \caption{Hand-drawn diagram of a Residual Block.}
+\end{figure}
+
+%==========================================================
+\section{Impact and Applications}
+By solving the degradation problem, residual networks enabled researchers to train models up to 152 layers with accuracy, winning many awards across competitions. Modern object detectors like the YOLO family also rely on these residual skip connections in their backbones.
+
+%==========================================================
+\begin{thebibliography}{9}\small
+  \bibitem{r1} K. He, X. Zhang, S. Ren, and J. Sun, ``Deep Residual Learning for Image Recognition,'' in \textit{Proc. IEEE Conf. Comput. Vis. Pattern Recognit. (CVPR)}, 2016, pp. 770--778.
+\end{thebibliography}
+
+\end{document}

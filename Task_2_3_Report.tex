@@ -1,0 +1,571 @@
+\documentclass[10pt,letterpaper,twocolumn]{article}
+\usepackage[left=0.625in,right=0.625in,top=0.75in,bottom=1in,columnsep=0.25in]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{mathptmx}
+\usepackage{courier}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{xcolor}
+\usepackage{listings}
+\usepackage{titlesec}
+\usepackage{fancyhdr}
+\usepackage{enumitem}
+\usepackage{microtype}
+\usepackage{caption}
+\usepackage[colorlinks=true,linkcolor=black,urlcolor=blue,citecolor=black]{hyperref}
+
+\pagestyle{fancy}
+\fancyhf{}
+\fancyhead[R]{\footnotesize\thepage}
+\renewcommand{\headrulewidth}{0pt}
+\setlength{\headheight}{12pt}
+\setlength{\parindent}{1em}
+\setlength{\parskip}{0pt}
+\setlist{leftmargin=1.4em,itemsep=2pt,topsep=3pt,parsep=0pt}
+
+\renewcommand{\thesection}{\Roman{section}}
+\renewcommand{\thesubsection}{\Alph{subsection}}
+\titleformat{\section}{\centering\small\scshape}{\thesection.}{0.6em}{\MakeUppercase}
+\titleformat{\subsection}{\itshape\small}{\thesubsection.}{0.6em}{}
+\titlespacing*{\section}{0pt}{14pt}{6pt}
+\titlespacing*{\subsection}{0pt}{9pt}{4pt}
+
+\lstset{
+  basicstyle=\ttfamily\scriptsize,
+  frame=single, rulecolor=\color{black!60},
+  breaklines=true, columns=fullflexible, keepspaces=true,
+  numbers=left, numberstyle=\tiny\color{black!60}, numbersep=4pt,
+  xleftmargin=10pt, framexleftmargin=10pt,
+  aboveskip=6pt, belowskip=4pt
+}
+\captionsetup{font=footnotesize,labelfont=bf}
+
+\newcommand{\abstractblock}[1]{%
+  {\noindent\small\bfseries\itshape Abstract---#1}\par}
+
+\begin{document}
+
+\twocolumn[{%
+\begin{center}
+  {\fontsize{20}{24}\selectfont Optical Flow Tracking, Trajectory Analysis,\\[2pt]
+   Collision Prediction, and ORB Feature Mapping}\\[12pt]
+  {\large Shubir Singh}\\[4pt]
+  {\normalsize ARK Fresher Selection Task 2.3}
+\end{center}
+\vspace{10pt}
+}]
+
+\abstractblock{This report presents an explanation of different aspects of optical flow, such as tracking moving bodies, plotting individual trajectories, predicting a collision point, and mapping features across frames. The core tracking method used is the iterative Lucas-Kanade optical flow algorithm implemented from scratch. Using spatial masks, scene-cut resets, and median centroid tracking, the pipeline separates two approaching subjects and fits constant-velocity linear paths to predict their collision at pixel coordinates $(453.8, 288)$. Finally, ORB keypoint descriptors with cross-checked Hamming distance matching establish reliable correspondences across close-up frames with scale changes.}
+
+\section{Introduction}
+Optical flow estimates the apparent 2D motion of pixels between consecutive video frames caused by the movement of objects or the camera. Instead of tracking every pixel in the frame, sparse optical flow focuses on distinct corner features, making it fast and practical for motion analysis and collision prediction.
+
+In this task, an iterative Lucas-Kanade tracker was built from scratch in Python without using OpenCV's built-in optical flow functions. That core tracker was then extended across four stages: visualizing dense corner flow vectors, separating two moving subjects into clean trajectories, predicting their point of impact before they meet, and mapping keypoints across different viewpoints.
+
+\section{Problem Statement}
+Given an action video sequence showing two subjects charging toward each other across multiple camera cuts, the objective was to build a complete pipeline covering four parts:
+\begin{itemize}
+  \item \textbf{Flow Vector Visualization:} Implement Lucas-Kanade optical flow from scratch and draw frame-to-frame velocity arrows on tracked corners.
+  \item \textbf{Subject Trajectories:} Separate the left and right subjects, handle hard camera transitions cleanly, and plot each subject's path independently.
+  \item \textbf{Collision Prediction:} Model both trajectories prior to contact and estimate the $(x, y)$ pixel coordinates where they intersect.
+  \item \textbf{Feature Mapping:} Extract and match keypoints between two frames with noticeable zoom and motion changes, and explain the underlying math.
+\end{itemize}
+
+\section{Maths Behind Implementation}
+\subsection{Lucas-Kanade Optical Flow}
+The algorithm works by assuming that brightness stays constant for a given object over a small time step \cite{r1}. Suppose a point on an object is at $(x, y)$ at time $t$, and moves to $(x + u, y + v)$ at time $t + 1$. Under brightness constancy:
+\begin{equation}
+  I(x, y, t) = I(x + u, y + v, t + 1).
+\end{equation}
+Expanding the right-hand side using a Taylor series around $(x, y, t)$ gives:
+\begin{equation}
+  I(x, y, t) = I(x, y, t) + u I_x + v I_y + I_t + \frac{I_{xx} u^2}{2!} + \dots
+\end{equation}
+Assuming the displacements $u$ and $v$ are small, we neglect second-order and higher terms. Canceling $I(x, y, t)$ on both sides leaves the linearized optical flow equation:
+\begin{equation}
+  u I_x + v I_y = -I_t.
+\end{equation}
+However, this single equation has two unknowns ($u$ and $v$) and cannot be solved on its own—a limitation known as the \textit{aperture problem}. To solve this, we assume that $(u, v)$ stays constant across a small $w \times w$ patch of pixels surrounding $(x, y)$, labeled $(x_1, y_1), (x_2, y_2), \dots, (x_{w^2}, y_{w^2})$. Writing the flow equation for every pixel in that window gives a system of $w^2$ equations:
+\begin{equation}
+  \begin{bmatrix}
+    I_{x_1} & I_{y_1} \\
+    I_{x_2} & I_{y_2} \\
+    \vdots & \vdots \\
+    I_{x_{w^2}} & I_{y_{w^2}}
+  \end{bmatrix}
+  \begin{bmatrix} u \\ v \end{bmatrix}
+  =
+  \begin{bmatrix}
+    -I_{t_1} \\
+    -I_{t_2} \\
+    \vdots \\
+    -I_{t_{w^2}}
+  \end{bmatrix}
+  \implies A\mathbf{d} = \mathbf{B}.
+\end{equation}
+We cannot invert $A$ directly because $A$ is a rectangular ($w^2 \times 2$) matrix rather than a square matrix. Multiplying both sides on the left by $A^T$ produces a $2 \times 2$ square matrix $A^T A$:
+\begin{equation}
+  A^T A \mathbf{d} = A^T \mathbf{B} \implies \mathbf{d} = (A^T A)^{-1} A^T \mathbf{B}.
+\end{equation}
+Sometimes $u$ and $v$ are too large for the small-motion assumption to hold in a single step. In that case, we shift our sampling location in the second frame to $(x + u, y + v)$, recompute the remaining brightness difference $I_t$, and solve for a small correction $(\Delta u, \Delta v)$ to add onto $(u, v)$. Repeating this loop until the updates become negligible allows the tracker to handle larger inter-frame movements accurately.
+
+\subsection{Trajectory Separation Math}
+Because Sasuke consistently starts on the left side of the frame after every camera cut while Naruto starts on the right, detected corner points are partitioned horizontally using the frame midpoint $w/2$: points with $x < w/2$ are assigned to Sasuke and points with $x \geq w/2$ are assigned to Naruto. Lucas-Kanade tracking is then applied separately to both point sets. In each frame, taking the coordinate-wise median of each tracked group yields a single noise-resistant center $(x_t, y_t)$, producing two clean individual trajectories.
+
+\subsection{Collision Prediction Math}
+To predict the clash before the two subjects reach each other, linear equations of motion are fitted to the early portion of each trajectory using least-squares polynomial fitting (\texttt{np.polyfit}):
+\begin{equation}
+  x(t) = v_x t + x_0, \qquad y(t) = v_y t + y_0.
+\end{equation}
+This produces two expected constant-velocity paths. Extrapolating both equations across $1500$ future time steps generates candidate positions $(\mathbf{p}_L(t), \mathbf{p}_R(t))$. At the time index $t^*$ where the Euclidean distance $\|\mathbf{p}_L(t) - \mathbf{p}_R(t)\|_2$ is minimum, the average of the two predicted points gives the estimated point of collision:
+\begin{equation}
+  \mathbf{p}_{\text{col}} = \frac{\mathbf{p}_L(t^*) + \mathbf{p}_R(t^*)}{2}.
+\end{equation}
+
+\subsection{ORB Feature Mapping}
+ORB (Oriented FAST and Rotated BRIEF) detects corners using intensity comparisons around a circular ring and assigns each keypoint an orientation angle based on local intensity moments \cite{r2}. It then computes a 256-bit binary descriptor using rotated pairwise pixel intensity tests. Descriptors between two frames are compared via Hamming distance (counting differing bits using XOR), with mutual cross-checking ensuring only reciprocal best matches are kept.
+
+\section{Implementation and Parameter Choices}
+\subsection{Stage 1: Iterative Lucas-Kanade Solver}
+Grayscale frames are normalized to $[0, 1]$ as \texttt{float32}, and spatial gradients $I_x$ and $I_y$ are computed with a $3 \times 3$ Sobel filter divided by $8.0$ so the filter weights sum to unit derivative scale. Patches are extracted at sub-pixel coordinates using \texttt{cv2.getRectSubPix}, and the pseudoinverse \texttt{pinv\_A} is computed once per point outside the refinement loop to save computation.
+
+\begin{lstlisting}[language=Python]
+A = np.column_stack((patch_Ix, patch_Iy))
+pinv_A = np.linalg.pinv(A)
+u, v = 0.0, 0.0
+for _ in range(max_iter):
+    patch_I2 = cv2.getRectSubPix(I2, (win_size, win_size), (float(x + u), float(y + v)))
+    b = -(patch_I2 - patch_I1).flatten()
+    du, dv = pinv_A @ b
+    u += du
+    v += dv
+    if abs(du) < 0.05 and abs(dv) < 0.05:
+        break
+\end{lstlisting}
+
+For full-video flow visualization (\texttt{run\_sparse\_optical\_flow}), corners are initialized with \texttt{maxCorners=150}, \texttt{qualityLevel=0.05}, \texttt{minDistance=7}, and \texttt{blockSize=7}. Static Crunchyroll watermark regions in the top-left ($x < 0.25w, y < 0.15h$) and bottom-right ($x > 0.8w, y > 0.85h$) are filtered out, and velocity arrows are drawn scaled by $3\times$ so small displacements remain clearly visible.
+
+\subsection{Stage 2: Subject Detection and Trajectory Tracking}
+To prevent trajectories from jumping across hard scene cuts, the pipeline monitors mean absolute pixel difference (\texttt{frame\_diff}) between consecutive frames. Whenever \texttt{frame\_diff > 25.0} (or \texttt{> 18.0} at the wide-lake transition around $t = 4.8\text{ s}$), features are freshly re-detected.
+
+\begin{lstlisting}[language=Python]
+band[int(h * 0.73):int(h * 0.80), int(w * 0.06):int(w * 0.94)] = 255
+dark_bodies = (gray < 115).astype(np.uint8) * 255
+mask = cv2.dilate(cv2.bitwise_and(band, dark_bodies), np.ones((7, 7), np.uint8), iterations=1)
+pts = cv2.goodFeaturesToTrack(gray, maxCorners=80, qualityLevel=0.01, minDistance=2, blockSize=5, mask=mask)
+p_left = pts[pts[:, 0] < w / 2]
+p_right = pts[pts[:, 0] >= w / 2]
+\end{lstlisting}
+
+After updating each group's feature points with \texttt{my\_lucas\_kanade}, the code collapses each point cloud into a single representative center using \texttt{np.median}:
+
+\begin{lstlisting}[language=Python]
+p_left = my_lucas_kanade(prev_gray, curr_gray, p_left, win_size=win, max_iter=10)
+p_right = my_lucas_kanade(prev_gray, curr_gray, p_right, win_size=win, max_iter=10)
+
+if len(p_left) > 0:
+    all_traj_left[-1].append(np.median(p_left, axis=0))
+if len(p_right) > 0:
+    all_traj_right[-1].append(np.median(p_right, axis=0))
+\end{lstlisting}
+
+Key parameter choices in this stage include:
+\begin{itemize}
+  \item \textbf{Adaptive Window Size (\texttt{21} vs. \texttt{15}):} In the wide lake shot, both figures are small silhouettes against bright water, so a $21 \times 21$ window (\texttt{max\_iter=10}) captures enough gradient texture to prevent losing lock. In close-up shots, a tighter $15 \times 15$ window keeps background motion from leaking into the patch.
+  \item \textbf{Water-Band Dark Masking (\texttt{gray < 115}):} During the wide lake sprint ($t \geq 4.8\text{ s}$), the water surface is bright ($> 120$) while both runners are dark silhouettes ($< 115$). Restricting detection to the horizontal band $0.73h\text{--}0.80h$, thresholding below $115$, and applying a $7 \times 7$ dilation keeps corners focused on the moving bodies rather than background mountains or clouds.
+  \item \textbf{Median Centroid Aggregation:} Using \texttt{np.median} instead of the mean prevents isolated splash or background points from pulling the tracked trajectory off-center.
+\end{itemize}
+
+\subsection{Stage 3: Collision Forecasting}
+In \texttt{run\_collision\_prediction}, the first $15$ frames of the saved sprint array are trimmed (\texttt{traj\_l[15:]}) to discard transition settle frames, and linear regression is fitted to only the first $65\%$ of the remaining trajectory (\texttt{n\_fit = int(len(traj\_l) * 0.65)}). Using only the early approach proves that the model predicts the collision point well before contact occurs.
+
+\begin{lstlisting}[language=Python]
+vx_l, x0_l = np.polyfit(t_fit, traj_l[:n_fit, 0], 1)
+vy_l, y0_l = np.polyfit(t_fit, traj_l[:n_fit, 1], 1)
+t_future = np.linspace(0, 150, 1500)
+pred_l = np.column_stack((vx_l * t_future + x0_l, vy_l * t_future + y0_l))
+dists = np.linalg.norm(pred_l - pred_r, axis=1)
+best_idx = int(np.argmin(dists))
+col_pt = 0.5 * (pred_l[best_idx] + pred_r[best_idx])
+\end{lstlisting}
+
+\subsection{Stage 4: ORB Feature Mapping}
+Two frames separated by $6$ frames ($0.25\text{ s}$) starting at $t = 3.2\text{ s}$ are extracted, and watermarks are masked out. \texttt{cv2.ORB\_create(nfeatures=500)} computes keypoints and descriptors, and \texttt{cv2.BFMatcher(cv2.NORM\_HAMMING, crossCheck=True)} filters out inconsistent matches before drawing the top $35$ pairs.
+
+\section{Results and Observations}
+\begin{itemize}
+  \item \textbf{Optical Flow Vectors:} Across close-up action scenes, the red flow arrows cleanly follow both characters' opposing motion directions while ignoring the static watermarks (Fig.~\ref{fig:flow}).
+  \item \textbf{Collision Prediction Accuracy:} Extrapolating the first $65\%$ of the sprint paths yields a predicted collision at frame $+82.1$ at pixel coordinates \textbf{$(453.8, 288.0)$} (rounded to $(454, 288)$ on the plot), landing directly on the central clash point (Fig.~\ref{fig:collision}).
+  \item \textbf{Cross-Frame Feature Correspondences:} ORB successfully matches facial contours, headbands, and clothing edges across the zoom-in sequence despite noticeable scale change (Fig.~\ref{fig:orb}).
+\end{itemize}
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=0.92\columnwidth]{"flow_vectors_sample.png"}
+  \caption{Sample frame from \texttt{flow vectors.mp4} showing green tracked corners and $3\times$-scaled red Lucas-Kanade velocity arrows.}
+  \label{fig:flow}
+\end{figure}
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=0.92\columnwidth]{"collision plot.png"}
+  \caption{Tracked trajectories for Sasuke (blue) and Naruto (yellow), linear velocity predictions (cyan and magenta dashed lines), and predicted collision point at $(454, 288)$.}
+  \label{fig:collision}
+\end{figure}
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=0.92\columnwidth]{"feature mapping.png"}
+  \caption{Top 35 cross-checked ORB keypoint matches between two frames separated by 6 frames during the close-up approach.}
+  \label{fig:orb}
+\end{figure}
+
+\section{Failure Modes and Limitations}
+\begin{itemize}
+  \item \textbf{Subjects Starting on Opposite Sides:} Because subject separation relies on a fixed spatial split ($x < w/2$ for Sasuke and $x \geq w/2$ for Naruto), the labels would immediately swap if the characters started on opposite sides or crossed over mid-shot.
+  \item \textbf{Additional Camera Cuts After $t = 4.8\text{ s}$:} Once \texttt{wide\_lake\_started} becomes \texttt{True}, cut-based re-detection is locked out so sprint points are not reset mid-run. Consequently, if another camera cut occurred after $4.8\text{ s}$, existing points would fail to re-initialize and lose lock.
+  \item \textbf{Multiple Wide Lake Shots:} The script saves only the final segment (\texttt{all\_traj\_left[-1]}) into \texttt{charge\_left.npy} for collision forecasting. If the video contained multiple separate wide-lake shots, earlier wide segments would be overwritten or omitted from collision fitting.
+  \item \textbf{Large Displacements Beyond Window Radius:} Single-scale Lucas-Kanade fails when inter-frame motion exceeds roughly half the patch width ($\approx 10.5\text{ px}$ for $W=21$), causing patches to miss the target during rapid whip-pans.
+  \item \textbf{Aperture Problem and Final Cut Shift:} Low-texture water regions lack strong orthogonal gradients, and the final cut from the wide shot to the close-up clash frame causes the sharp vertical bend seen at the end of the tracked curves in Fig.~\ref{fig:collision}.
+\end{itemize}
+
+\section{Conclusion and Future Work}
+This implementation shows that an iterative Lucas-Kanade tracker built from scratch can reliably estimate motion vectors, separate opposing subjects, and predict a collision point at $(453.8, 288.0)$ before contact occurs. Future improvements include adding a coarse-to-fine Gaussian image pyramid to handle large displacements, using appearance-based color histograms instead of a fixed $w/2$ split to track subjects regardless of starting side, and applying a Kalman filter to handle nonlinear trajectories.
+
+\begin{thebibliography}{9}\small
+  \bibitem{r1} Dibyendu Biswas, ``Lucas-Kanade Method for Optical Flow,'' Medium, June 2021, \url{https://dibyendu-biswas.medium.com/lucas-kanade-method-for-optical-flow-87ea48dd3e69}.
+  \bibitem{r2} OpenCV Documentation, \url{https://docs.opencv.org/}.
+\end{thebibliography}
+
+\appendix
+\section{Complete Unified Python Implementation (\texttt{task\_2\_3\_main.py})}
+\begin{lstlisting}[language=Python,basicstyle=\ttfamily\tiny]
+import cv2
+import numpy as np
+import matplotlib.pyplot as plt
+
+def my_lucas_kanade(prev_gray, next_gray, points, win_size=21, max_iter=10):
+    if len(points) == 0:
+        return np.empty((0, 2), dtype=np.float32)
+
+    I1 = prev_gray.astype(np.float32) / 255.0
+    I2 = next_gray.astype(np.float32) / 255.0
+
+    Ix = cv2.Sobel(I1, cv2.CV_32F, 1, 0, ksize=3) / 8.0
+    Iy = cv2.Sobel(I1, cv2.CV_32F, 0, 1, ksize=3) / 8.0
+
+    half_w = win_size // 2
+    h, w = I1.shape
+    new_points = []
+
+    for x, y in points:
+        cx, cy = int(round(x)), int(round(y))
+        if cx - half_w < 0 or cx + half_w >= w or cy - half_w < 0 or cy + half_w >= h:
+            new_points.append([x, y])
+            continue
+
+        patch_I1 = cv2.getRectSubPix(I1, (win_size, win_size), (float(x), float(y)))
+        patch_Ix = cv2.getRectSubPix(Ix, (win_size, win_size), (float(x), float(y))).flatten()
+        patch_Iy = cv2.getRectSubPix(Iy, (win_size, win_size), (float(x), float(y))).flatten()
+
+        A = np.column_stack((patch_Ix, patch_Iy))
+        pinv_A = np.linalg.pinv(A)
+
+        u, v = 0.0, 0.0
+        for _ in range(max_iter):
+            patch_I2 = cv2.getRectSubPix(I2, (win_size, win_size), (float(x + u), float(y + v)))
+            b = -(patch_I2 - patch_I1).flatten()
+            du, dv = pinv_A @ b
+            u += du
+            v += dv
+            if abs(du) < 0.05 and abs(dv) < 0.05:
+                break
+
+        new_points.append([x + u, y + v])
+
+    return np.array(new_points, dtype=np.float32)
+
+def run_sparse_optical_flow(video_path="Optical Flow Task.mp4"):
+    cap = cv2.VideoCapture(video_path)
+    fps = cap.get(cv2.CAP_PROP_FPS)
+    w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
+    h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+
+    out = cv2.VideoWriter("flow vectors.mp4", cv2.VideoWriter_fourcc(*"mp4v"), fps, (w, h))
+
+    ret, prev_frame = cap.read()
+    prev_gray = cv2.cvtColor(prev_frame, cv2.COLOR_BGR2GRAY)
+
+    p0 = cv2.goodFeaturesToTrack(
+        prev_gray, maxCorners=150, qualityLevel=0.05, minDistance=7, blockSize=7
+    ).reshape(-1, 2)
+    p0 = np.array(
+        [[x, y] for x, y in p0 if not (x < w * 0.25 and y < h * 0.15) and not (x > w * 0.8 and y > h * 0.85)],
+        dtype=np.float32,
+    )
+
+    frame_count = 0
+    while True:
+        ret, frame = cap.read()
+        if not ret:
+            break
+        frame_count += 1
+
+        curr_gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+        p1 = my_lucas_kanade(prev_gray, curr_gray, p0, win_size=21, max_iter=5)
+
+        for (x0, y0), (x1, y1) in zip(p0, p1):
+            u, v = x1 - x0, y1 - y0
+            cv2.circle(frame, (int(x1), int(y1)), 3, (0, 255, 0), -1)
+            cv2.arrowedLine(
+                frame, (int(x0), int(y0)), (int(x0 + 3 * u), int(y0 + 3 * v)), (0, 0, 255), 2, tipLength=0.3
+            )
+
+        if frame_count == int(3.0 * fps):
+            cv2.imwrite("flow_vectors_sample.png", frame)
+
+        out.write(frame)
+        prev_gray = curr_gray.copy()
+        p0 = p1
+
+    cap.release()
+    out.release()
+    print("Stage 1 complete: saved flow vectors.mp4 and flow_vectors_sample.png")
+
+def detect_subjects(gray, is_wide_lake=False):
+    h, w = gray.shape
+    mask = np.zeros_like(gray)
+
+    if is_wide_lake:
+        band = np.zeros_like(gray)
+        band[int(h * 0.73):int(h * 0.80), int(w * 0.06):int(w * 0.94)] = 255
+        dark_bodies = (gray < 115).astype(np.uint8) * 255
+        mask = cv2.bitwise_and(band, dark_bodies)
+        mask = cv2.dilate(mask, np.ones((7, 7), np.uint8), iterations=1)
+        pts = cv2.goodFeaturesToTrack(gray, maxCorners=80, qualityLevel=0.01, minDistance=2, blockSize=5, mask=mask)
+    else:
+        mask[:, :] = 255
+        mask[:int(h * 0.16), :int(w * 0.28)] = 0
+        mask[int(h * 0.85):, int(w * 0.78):] = 0
+        pts = cv2.goodFeaturesToTrack(gray, maxCorners=150, qualityLevel=0.04, minDistance=5, blockSize=5, mask=mask)
+
+    if pts is None:
+        return np.empty((0, 2), dtype=np.float32), np.empty((0, 2), dtype=np.float32)
+    pts = pts.reshape(-1, 2)
+
+    p_left = pts[pts[:, 0] < w / 2]
+    p_right = pts[pts[:, 0] >= w / 2]
+    return p_left, p_right
+
+def run_subject_trajectories(video_path="Optical Flow Task.mp4"):
+    cap = cv2.VideoCapture(video_path)
+    fps = cap.get(cv2.CAP_PROP_FPS)
+    w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
+    h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+
+    out = cv2.VideoWriter("trajectories.mp4", cv2.VideoWriter_fourcc(*"mp4v"), fps, (w, h))
+
+    ret, prev_frame = cap.read()
+    prev_gray = cv2.cvtColor(prev_frame, cv2.COLOR_BGR2GRAY)
+
+    p_left, p_right = detect_subjects(prev_gray, is_wide_lake=False)
+    all_traj_left = [[np.median(p_left, axis=0)]]
+    all_traj_right = [[np.median(p_right, axis=0)]]
+
+    frame_idx = 0
+    wide_lake_started = False
+
+    while True:
+        ret, frame = cap.read()
+        if not ret:
+            break
+        frame_idx += 1
+        curr_time = frame_idx / fps
+        is_wide_lake = curr_time >= 4.8
+
+        curr_gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+        frame_diff = np.mean(np.abs(curr_gray.astype(np.float32) - prev_gray.astype(np.float32)))
+
+        if (not wide_lake_started and frame_diff > 25.0) or (is_wide_lake and not wide_lake_started and frame_diff > 18.0):
+            if is_wide_lake:
+                wide_lake_started = True
+            p_left, p_right = detect_subjects(curr_gray, is_wide_lake=is_wide_lake)
+            all_traj_left.append([np.median(p_left, axis=0)] if len(p_left) > 0 else [])
+            all_traj_right.append([np.median(p_right, axis=0)] if len(p_right) > 0 else [])
+            prev_gray = curr_gray.copy()
+            continue
+
+        win = 21 if is_wide_lake else 15
+        p_left = my_lucas_kanade(prev_gray, curr_gray, p_left, win_size=win, max_iter=10)
+        p_right = my_lucas_kanade(prev_gray, curr_gray, p_right, win_size=win, max_iter=10)
+
+        if len(p_left) > 0:
+            all_traj_left[-1].append(np.median(p_left, axis=0))
+        if len(p_right) > 0:
+            all_traj_right[-1].append(np.median(p_right, axis=0))
+
+        for x, y in p_left:
+            cv2.circle(frame, (int(x), int(y)), 3, (255, 100, 0), -1)
+        for i in range(1, len(all_traj_left[-1])):
+            cv2.line(
+                frame, tuple(all_traj_left[-1][i - 1].astype(int)), tuple(all_traj_left[-1][i].astype(int)), (255, 0, 0), 3
+            )
+
+        for x, y in p_right:
+            cv2.circle(frame, (int(x), int(y)), 3, (0, 220, 255), -1)
+        for i in range(1, len(all_traj_right[-1])):
+            cv2.line(
+                frame,
+                tuple(all_traj_right[-1][i - 1].astype(int)),
+                tuple(all_traj_right[-1][i].astype(int)),
+                (0, 255, 255),
+                3,
+            )
+
+        out.write(frame)
+        prev_gray = curr_gray.copy()
+
+    cap.release()
+    out.release()
+
+    traj_l = np.array(all_traj_left[-1])
+    traj_r = np.array(all_traj_right[-1])
+    np.save("charge_left.npy", traj_l)
+    np.save("charge_right.npy", traj_r)
+    print(f"Stage 2 complete: saved trajectories.mp4 ({len(traj_l)} sprint frames)")
+    return traj_l, traj_r
+
+def run_collision_prediction(traj_l, traj_r, video_path="Optical Flow Task.mp4"):
+    traj_l = traj_l[15:]
+    traj_r = traj_r[15:]
+
+    n_fit = max(5, int(len(traj_l) * 0.65))
+    t_fit = np.arange(n_fit)
+
+    vx_l, x0_l = np.polyfit(t_fit, traj_l[:n_fit, 0], 1)
+    vy_l, y0_l = np.polyfit(t_fit, traj_l[:n_fit, 1], 1)
+    vx_r, x0_r = np.polyfit(t_fit, traj_r[:n_fit, 0], 1)
+    vy_r, y0_r = np.polyfit(t_fit, traj_r[:n_fit, 1], 1)
+
+    t_future = np.linspace(0, 150, 1500)
+    pred_l = np.column_stack((vx_l * t_future + x0_l, vy_l * t_future + y0_l))
+    pred_r = np.column_stack((vx_r * t_future + x0_r, vy_r * t_future + y0_r))
+
+    dists = np.linalg.norm(pred_l - pred_r, axis=1)
+    best_idx = int(np.argmin(dists))
+    t_col = t_future[best_idx]
+    col_pt = 0.5 * (pred_l[best_idx] + pred_r[best_idx])
+    x_col, y_col = col_pt[0], col_pt[1]
+
+    cap = cv2.VideoCapture(video_path)
+    total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+    cap.set(cv2.CAP_PROP_POS_FRAMES, total_frames - 4)
+    ret, clash_frame = cap.read()
+    cap.release()
+
+    if ret:
+        for i in range(1, len(traj_l)):
+            cv2.line(clash_frame, tuple(traj_l[i - 1].astype(int)), tuple(traj_l[i].astype(int)), (255, 0, 0), 3)
+        for i in range(1, len(traj_r)):
+            cv2.line(clash_frame, tuple(traj_r[i - 1].astype(int)), tuple(traj_r[i].astype(int)), (0, 255, 255), 3)
+
+        cx, cy = int(round(x_col)), int(round(y_col))
+        cv2.line(clash_frame, tuple(traj_l[-1].astype(int)), (cx, cy), (255, 255, 0), 2)
+        cv2.line(clash_frame, tuple(traj_r[-1].astype(int)), (cx, cy), (255, 0, 255), 2)
+
+        cv2.circle(clash_frame, (cx, cy), 20, (0, 0, 255), 3)
+        cv2.line(clash_frame, (cx - 28, cy), (cx + 28, cy), (0, 0, 255), 2)
+        cv2.line(clash_frame, (cx, cy - 28), (cx, cy + 28), (0, 0, 255), 2)
+        cv2.putText(
+            clash_frame,
+            f"Predicted Collision ({cx}, {cy})",
+            (max(10, cx - 130), max(30, cy - 30)),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.65,
+            (0, 0, 255),
+            2,
+        )
+        cv2.imwrite("day2_collision_frame.png", clash_frame)
+
+    plt.figure(figsize=(10, 5))
+    if ret:
+        plt.imshow(cv2.cvtColor(clash_frame, cv2.COLOR_BGR2RGB), alpha=0.6)
+
+    plt.plot(traj_l[:, 0], traj_l[:, 1], "b-o", markersize=3, zorder=3, label="Sasuke Tracked Path")
+    plt.plot(traj_r[:, 0], traj_r[:, 1], "y-o", markersize=3, zorder=3, label="Naruto Tracked Path")
+    plt.plot(
+        pred_l[: best_idx + 1, 0],
+        pred_l[: best_idx + 1, 1],
+        color="cyan",
+        linestyle="--",
+        linewidth=2.5,
+        zorder=4,
+        label="Sasuke Linear Prediction",
+    )
+    plt.plot(
+        pred_r[: best_idx + 1, 0],
+        pred_r[: best_idx + 1, 1],
+        color="magenta",
+        linestyle="--",
+        linewidth=2.5,
+        zorder=4,
+        label="Naruto Linear Prediction",
+    )
+    plt.scatter(
+        [x_col], [y_col], color="red", s=200, marker="X", zorder=5, label=f"Predicted Collision ({x_col:.0f}, {y_col:.0f})"
+    )
+    plt.title("Task B.2 & B.3: Trajectory Tracking & Collision Point Prediction")
+    plt.xlabel("X Position (pixels)")
+    plt.ylabel("Y Position (pixels)")
+    plt.legend()
+    plt.tight_layout()
+    plt.savefig("collision plot.png", dpi=200)
+    plt.close()
+    print(f"Stage 3 complete: predicted collision at frame +{t_col:.1f} -> ({x_col:.1f}, {y_col:.1f})")
+
+def run_feature_mapping(video_path="Optical Flow Task.mp4"):
+    cap = cv2.VideoCapture(video_path)
+    fps = cap.get(cv2.CAP_PROP_FPS)
+    start_frame = int(3.2 * fps)
+
+    cap.set(cv2.CAP_PROP_POS_FRAMES, start_frame)
+    _, img1 = cap.read()
+
+    cap.set(cv2.CAP_PROP_POS_FRAMES, start_frame + 6)
+    _, img2 = cap.read()
+    cap.release()
+
+    gray1 = cv2.cvtColor(img1, cv2.COLOR_BGR2GRAY)
+    gray2 = cv2.cvtColor(img2, cv2.COLOR_BGR2GRAY)
+
+    h, w = gray1.shape
+    mask = np.ones_like(gray1) * 255
+    mask[:int(h * 0.16), :int(w * 0.28)] = 0
+    mask[int(h * 0.85):, int(w * 0.78):] = 0
+
+    orb = cv2.ORB_create(nfeatures=500)
+    kp1, des1 = orb.detectAndCompute(gray1, mask)
+    kp2, des2 = orb.detectAndCompute(gray2, mask)
+
+    bf = cv2.BFMatcher(cv2.NORM_HAMMING, crossCheck=True)
+    matches = sorted(bf.match(des1, des2), key=lambda x: x.distance)
+
+    matched_img = cv2.drawMatches(
+        img1, kp1, img2, kp2, matches[:35], None, flags=cv2.DrawMatchesFlags_NOT_DRAW_SINGLE_POINTS
+    )
+    cv2.imwrite("feature mapping.png", matched_img)
+    print(f"Stage 4 complete: {len(kp1)} & {len(kp2)} keypoints, {len(matches)} matches -> saved feature mapping.png")
+
+def main():
+    video_file = "Optical Flow Task.mp4"
+    run_sparse_optical_flow(video_file)
+    traj_l, traj_r = run_subject_trajectories(video_file)
+    run_collision_prediction(traj_l, traj_r, video_file)
+    run_feature_mapping(video_file)
+
+if __name__ == "__main__":
+    main()
+\end{lstlisting}
+
+\end{document}

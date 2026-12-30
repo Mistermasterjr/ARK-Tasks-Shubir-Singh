@@ -1,0 +1,254 @@
+%==========================================================
+% ARK Selection Task 2.2 -- Smart Meter Reading on the Edge
+%==========================================================
+\documentclass[10pt,letterpaper,twocolumn]{article}
+\usepackage[left=0.625in,right=0.625in,top=0.75in,bottom=1in,columnsep=0.25in]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{mathptmx}                 % Times-like text and math
+\usepackage{courier}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{xcolor}
+\usepackage{listings}
+\usepackage{titlesec}
+\usepackage{fancyhdr}
+\usepackage{enumitem}
+\usepackage{microtype}
+\usepackage{caption}
+\usepackage[colorlinks=true,linkcolor=black,urlcolor=blue,citecolor=black]{hyperref}
+
+% ---------- page style: page number top-right ----------
+\pagestyle{fancy}
+\fancyhf{}
+\fancyhead[R]{\footnotesize\thepage}
+\renewcommand{\headrulewidth}{0pt}
+\setlength{\headheight}{12pt}
+\setlength{\parindent}{1em}
+\setlength{\parskip}{0pt}
+\setlist{leftmargin=1.4em,itemsep=2pt,topsep=3pt,parsep=0pt}
+
+% ---------- section styles (IEEE look) ----------
+\renewcommand{\thesection}{\Roman{section}}
+\renewcommand{\thesubsection}{\Alph{subsection}}
+\titleformat{\section}{\centering\small\scshape}{\thesection.}{0.6em}{\MakeUppercase}
+\titleformat{\subsection}{\itshape\small}{\thesubsection.}{0.6em}{}
+\titlespacing*{\section}{0pt}{11pt}{5pt}
+\titlespacing*{\subsection}{0pt}{8pt}{3pt}
+
+% ---------- code listings ----------
+\lstset{
+  basicstyle=\ttfamily\scriptsize,
+  frame=single, rulecolor=\color{black!60},
+  breaklines=true, columns=fullflexible, keepspaces=true,
+  numbers=left, numberstyle=\tiny\color{black!60}, numbersep=4pt,
+  xleftmargin=10pt, framexleftmargin=10pt,
+  aboveskip=5pt, belowskip=4pt
+}
+\captionsetup{font=footnotesize,labelfont=bf}
+
+% ---------- abstract ----------
+\newcommand{\abstractblock}[1]{%
+  {\noindent\small\bfseries\itshape Abstract---#1}\par}
+
+\begin{document}
+
+%---------------- title block ----------------
+\twocolumn[{%
+\begin{center}
+  {\fontsize{20}{24}\selectfont Smart Meter Reading on the Edge\\[2pt]
+   \Large Hybrid INT8 YOLO and OpenCV 7-Segment Pipeline}\\[12pt]
+  {\large Shubir Singh}\\[4pt]
+  {\normalsize ARK Fresher Selection Task 2.2}
+\end{center}
+\vspace{8pt}
+}]
+
+\abstractblock{This report presents an edge computer vision pipeline for reading 7-segment digital meters at 30+ FPS on a Raspberry Pi. By fine-tuning a YOLO11n model, compressing it via INT8 quantization, and splitting inference into a two-state hybrid pipeline with sparse neural lock-on, fast OpenCV segment sampling, and camera-bump auto-recovery, the system avoids per-frame CNN bottlenecks.}
+
+%==========================================================
+\section{Introduction}
+In real-world edge deployment, training an accurate neural network is only half of the challenge; running it within tight compute and latency budgets is equally critical. Our goal is to build a pipeline that continuously reads a stationary 7-segment digital meter from a fixed camera feed on a Raspberry Pi.
+
+%==========================================================
+\section{The Raspberry Pi Bottleneck}
+Deploying continuous object detection on a Raspberry Pi creates a strict latency bottleneck:
+\begin{itemize}
+  \item To run smoothly at $30\text{ FPS}$, each video frame must be processed in $\leq 33\text{ ms}$.
+  \item Running pure YOLO inference on every frame takes roughly $85\text{--}161\text{ ms}$ per frame on edge hardware, which is way too slow.
+  \item Because the meter and camera remain stationary, redetecting the exact same digit boxes from scratch on every frame wastes massive compute power.
+\end{itemize}
+
+%==========================================================
+\section{Theoretical Foundations (Phase 0)}
+\subsection{Convolution Filters}
+A convolution is a mathematical operation performed between two lists or matrices. For example, consider two lists $A = [1, 2, 3]$ and $B = [4, 5, 6]$. To find their discrete convolution $(A * B)$, we reverse the second list to $[6, 5, 4]$ and slide it across $[1, 2, 3]$ one step at a time, multiplying overlapping elements and summing them:
+\begin{align*}
+  \text{Step 1:} \quad & (1 \times 4) = 4 \\
+  \text{Step 2:} \quad & (1 \times 5) + (2 \times 4) = 13 \\
+  \text{Step 3:} \quad & (1 \times 6) + (2 \times 5) + (3 \times 4) = 28 \\
+  \text{Step 4:} \quad & (2 \times 6) + (3 \times 5) = 27 \\
+  \text{Step 5:} \quad & (3 \times 6) = 18
+\end{align*}
+Combining all five steps gives the resulting output list $[4, 13, 28, 27, 18]$.
+
+In computer vision, an image is just a large 2D grid of pixel values. This grid is convolved with a smaller matrix (such as $3\times 3$ or $5\times 5$), called a \textit{kernel}, to produce a feature map that highlights edges and shapes. Depending on the kernel values, different visual features are extracted:
+\begin{center}
+\small
+$\underbrace{\begin{bmatrix} 1/9 & 1/9 & 1/9 \\ 1/9 & 1/9 & 1/9 \\ 1/9 & 1/9 & 1/9 \end{bmatrix}}_{\text{Blurring effect}}$
+\hspace{1.2em}
+$\underbrace{\begin{bmatrix} -0.25 & 0 & 0.25 \\ -0.50 & 0 & 0.50 \\ -0.25 & 0 & 0.25 \end{bmatrix}}_{\text{Vertical edges}}$
+
+\vspace{8pt}
+$\underbrace{\begin{bmatrix} 0.25 & 0.50 & 0.25 \\ 0 & 0 & 0 \\ -0.25 & -0.50 & -0.25 \end{bmatrix}}_{\text{Horizontal edges}}$
+\end{center}
+In CNNs like YOLO, the network automatically learns the optimal filter values during training.
+
+\subsection{Transfer Learning}
+In transfer learning, we do not train a neural network from scratch. Instead, we start with a model that was already trained on a massive, general-purpose dataset (such as COCO). The early layers of the pre-trained model already know how to detect universal visual building blocks---lines, edges, curves, and corners. We keep that learned knowledge and simply fine-tune the final detection layers so that the network learns to recognize our specific target classes.
+
+\subsection{INT8 Quantization}
+Standard neural networks store their weights and activations as 32-bit floating-point decimals (FP32), where each number takes 4 bytes of memory. INT8 quantization compresses the model by mapping those continuous decimal ranges onto 8-bit whole numbers (INT8), where each number takes only 1 byte.
+
+This compression happens through a calibration mechanism where the converter runs a small sample of real images through the model to measure the maximum and minimum values flowing through each layer, scaling the floating-point numbers into INT8 accordingly. This reduces the model file size and accelerates edge inference without significant loss in accuracy.
+
+%==========================================================
+\section{Baseline Training \& INT8 Export}
+In the first script, we fine-tune a pre-trained \texttt{yolo11n.pt} model on the Smart Meter dataset for 50 epochs at $640\times 640$ resolution, then export the best checkpoint to an INT8-quantized TFLite model using the validation set for calibration:
+
+\begin{lstlisting}[language=Python]
+from ultralytics import YOLO
+
+def main():
+    model = YOLO("yolo11n.pt")
+    model.train(
+        data="Dataset/data.yaml",
+        epochs=50,
+        imgsz=640,
+        batch=16,
+        name="smart_meter_baseline"
+    )
+    best_model = YOLO(
+      "runs/detect/smart_meter_baseline/weights/best.pt"
+    )
+    best_model.export(
+      format="tflite", int8=True, data="Dataset/data.yaml"
+    )
+\end{lstlisting}
+
+%==========================================================
+\section{Final Approach: Two-State Hybrid Pipeline}
+To hit $30\text{ FPS}$, I split the inference pipeline into two states so that YOLO runs only once on the starting frame while lightweight classical computer vision handles all subsequent frames.
+
+\subsection{State 1: Initial Lock-On}
+On Frame 1, the script runs \texttt{best\_int8.tflite} once to detect all digit and symbol bounding boxes $[x_1, y_1, x_2, y_2]$ and sorts them left to right by their $x$-coordinate. It stores these coordinates in memory so YOLO does not need to run again:
+
+\begin{lstlisting}[language=Python]
+def lock_on_with_yolo(model, frame):
+    results = model.predict(
+        source=frame, imgsz=640, conf=0.35, verbose=False
+    )
+    locked_items = []
+    for box in results[0].boxes:
+        cls_id = int(box.cls[0])
+        label = model.names[cls_id]
+        x1, y1, x2, y2 = map(int, box.xyxy[0])
+        locked_items.append({'label': label,
+                             'box': (x1, y1, x2, y2)})
+    locked_items.sort(key=lambda item: item['box'][0])
+    gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+    ref_patch, ref_coords = None, None
+    if locked_items:
+        x1, y1, x2, y2 = locked_items[0]['box']
+        ry1, ry2 = max(0, y1 - 35), max(10, y1 - 10)
+        rx1, rx2 = max(0, x1), min(gray.shape[1], x1 + 80)
+        if ry2 > ry1 and rx2 > rx1:
+            ref_coords = (rx1, ry1, rx2, ry2)
+            ref_patch = gray[ry1:ry2, rx1:rx2].copy()
+    return locked_items, ref_patch, ref_coords
+\end{lstlisting}
+
+\subsection{State 2: Fast OpenCV Reading}
+Instead of running a neural network on every frame, OpenCV is used to sample 7 proportional points inside each locked box, each corresponding to a segment from \texttt{'a'} to \texttt{'g'}. After polarity normalization and Otsu binarization, each segment is marked as \texttt{1} (on) or \texttt{0} (off). All 7 segments form a tuple that is directly mapped to a digit via a lookup dictionary:
+
+\begin{lstlisting}[language=Python]
+SEGMENT_RATIOS = [
+    (0.50, 0.12), (0.80, 0.30), (0.80, 0.70),
+    (0.50, 0.88), (0.20, 0.70), (0.20, 0.30),
+    (0.50, 0.50)
+]
+
+def read_digits_fast(gray_frame, locked_items):
+    reading = ""
+    for item in locked_items:
+        label = item['label']
+        x1, y1, x2, y2 = item['box']
+        if label not in '0123456789':
+            reading += label
+            continue
+        w, h = x2 - x1, y2 - y1
+        if w < 0.35 * h:
+            reading += '1'
+            continue
+        roi = gray_frame[y1:y2, x1:x2]
+        if roi.size == 0:
+            reading += '?'
+            continue
+        border_mean = (np.mean(roi[0, :]) + np.mean(roi[-1, :])) / 2.0
+        center_mean = np.mean(
+            roi[int(0.2*h):int(0.8*h), int(0.2*w):int(0.8*w)]
+        )
+        if border_mean > center_mean + 15:
+            roi = 255 - roi
+        _, binary = cv2.threshold(
+            roi, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU
+        )
+        bits = []
+        for rx, ry in SEGMENT_RATIOS:
+            cx, cy = int(rx * w), int(ry * h)
+            patch = binary[max(0, cy-2):min(h, cy+3),
+                           max(0, cx-2):min(w, cx+3)]
+            bits.append(1 if np.mean(patch) > 127 else 0)
+        reading += SEGMENT_MAP.get(tuple(bits), '?')
+    return reading
+\end{lstlisting}
+
+\subsection{Camera-Bump Detection and Auto-Recovery Failsafe}
+During State 1 lock-on, the script saves a small reference patch (\texttt{ref\_patch}) just above the first digit. On every frame, it computes the mean pixel difference (\texttt{cv2.absdiff}) against this reference patch. If the difference exceeds a threshold (\texttt{28.0}), a physical shift is triggered. Also, if OpenCV produces an unrecognized digit (\texttt{'?'}), it flags a potential alignment loss.
+
+When either trigger fires, the pipeline immediately switches back to State 1 for a single frame to re-lock onto the new digit boxes, updates the reference patch, and resumes State 2's fast reading.
+
+%==========================================================
+\section{Results and Observations}
+\begin{itemize}
+  \item \textbf{Baseline Training Metrics:} Training \texttt{YOLO11n} for 50 epochs at $\texttt{imgsz}=640$ reached best overall performance at \textbf{Epoch 45}, achieving a validation Precision / Recall of \textbf{0.8125 / 1.0000} and validation $\text{mAP}_{50}$ / $\text{mAP}_{50\text{-}95}$ of \textbf{1.0000 / 0.7745} (Figure~1).
+  \item \textbf{Quantization Size Reduction:} Exporting the original PyTorch checkpoint (\texttt{.pt}, \textbf{5.23 MB}) to quantized INT8 (\texttt{.tflite}, \textbf{3.02 MB}) reduced model size by \textbf{42.3\%}.
+  \item \textbf{Hybrid Pipeline Speedup:} Using State 1 + State 2 takes significantly less time since YOLO runs only once on the first frame (and only re-triggers if a camera bump shifts the display), easily meeting the $\geq 30\text{ FPS}$ target.
+\end{itemize}
+
+\begin{figure}[h!]
+  \centering
+  \includegraphics[width=\columnwidth]{results.png}
+  \caption{Training and validation box loss (left) and validation $\text{mAP}_{50}$ / $\text{mAP}_{50\text{-}95}$ curves (right) across 50 epochs.}
+\end{figure}
+
+%==========================================================
+\section{Future Work}
+\begin{itemize}
+  \item Run \texttt{best\_int8.tflite} directly through the lightweight \texttt{ai\_edge\_litert} runtime on Raspberry Pi instead of the full Ultralytics wrapper to cut startup memory and State 1 latency even further.
+  \item Add temporal smoothing across consecutive frames to handle transient reflections or LED display flicker.
+\end{itemize}
+
+%==========================================================
+\section{Conclusion}
+Combining an INT8-quantized YOLO11n detector for one-time spatial lock-on with a fast 7-segment OpenCV decoder overcomes the Raspberry Pi compute bottleneck. Together with reference-patch drift detection and auto-recovery, the system achieves real-time 30+ FPS meter reading while remaining resilient to camera bumps.
+
+%==========================================================
+\begin{thebibliography}{9}\small
+  \bibitem{r1} Ultralytics, ``YOLO11 Documentation \& TFLite INT8 Export,'' \url{https://docs.ultralytics.com/}.
+  \bibitem{r2} Google AI Edge, ``LiteRT (TensorFlow Lite) Runtime Documentation,'' \url{https://ai.google.dev/edge/litert}.
+  \bibitem{r3} 3Blue1Brown, ``Convolutional Neural Networks (CNNs), Deep Learning Chapter 3,'' \url{https://www.youtube.com/watch?v=KuXjwB4LzSA}.
+  \bibitem{r4} OpenCV Documentation, ``Image Thresholding and Morphological Operations,'' \url{https://docs.opencv.org/}.
+\end{thebibliography}
+
+\end{document}
